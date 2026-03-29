@@ -146,10 +146,32 @@ For each suggestion, output:
     disallow_transfer_to_peers=True,
 )
 
+location_critic = Agent(
+    model='gemini-2.5-flash',
+    name='location_critic',
+    description='Evaluates whether suggested activities are actually in Ohio.',
+    instruction=_critic_preamble + """
+Score each suggestion on LOCATION-VALIDITY (1-10).
+The family is based in Columbus, OH and is willing to travel around Ohio but NOT out of state.
+
+Consider: Is this venue/activity actually located in Ohio? Score 10 for Columbus area,
+8-9 for within ~2 hours in Ohio, 5-6 for border areas (e.g. Cincinnati suburbs that spill
+into Kentucky), and 1-3 for venues clearly in another state.
+
+For each suggestion, output:
+- Activity name
+- Score (1-10)
+- Location (city, state) as you understand it
+- Brief justification""",
+    output_key='location_score',
+    disallow_transfer_to_parent=True,
+    disallow_transfer_to_peers=True,
+)
+
 critic_panel = ParallelAgent(
     name='critic_panel',
-    description='Runs four critic judges in parallel to evaluate suggestions.',
-    sub_agents=[age_critic, weather_critic, interest_critic, practicality_critic],
+    description='Runs five critic judges in parallel to evaluate suggestions.',
+    sub_agents=[age_critic, weather_critic, interest_critic, practicality_critic, location_critic],
 )
 
 # --- Arbiter: decides loop or exit ---
@@ -175,6 +197,9 @@ INTEREST-ALIGNMENT SCORES:
 PRACTICALITY SCORES:
 {practicality_score}
 
+LOCATION-VALIDITY SCORES:
+{location_score}
+
 Review all scores from the critic panel above.
 
 If the suggestions are strong overall (most scores 7+ with no critical failures below 4):
@@ -190,12 +215,44 @@ If there are significant issues:
     disallow_transfer_to_peers=True,
 )
 
+# --- Formatter: final output ---
+
+formatter_agent = Agent(
+    model='gemini-2.5-flash',
+    name='formatter_agent',
+    description='Formats the final activity recommendations into a clean, shareable plan.',
+    instruction="""You are formatting a family activity plan for the Teuschler family.
+
+Today is {today}.
+
+APPROVED SUGGESTIONS:
+{suggestions}
+
+WEATHER FORECAST:
+{weather_context}
+
+CHILDREN:
+{interests_string}
+
+Format these suggestions into a clean, shareable family activity plan. The output should be
+something a parent could text to their spouse or share in a family group chat.
+
+Guidelines:
+- Use a friendly, enthusiastic tone
+- Organize by day/time if multiple days are involved
+- For each activity: name, location, time, what to expect, and any tips (what to bring, parking, etc.)
+- Include a brief weather summary at the top so the reader knows the forecast
+- Keep it concise but complete — no scores, no critic jargon, just a great plan
+- End with a fun sign-off""",
+    disallow_transfer_to_parent=True,
+    disallow_transfer_to_peers=True,
+)
+
 # --- Pipeline assembly ---
 
 pipeline_steps = SequentialAgent(
     name='pipeline_steps',
     description='Runs gather → suggest → critique → arbitrate in sequence.',
-    before_agent_callback=set_family_context,
     sub_agents=[gather, suggestion_agent, critic_panel, arbiter_agent],
 )
 
@@ -209,6 +266,13 @@ planning_pipeline = LoopAgent(
     sub_agents=[pipeline_steps],
 )
 
+full_pipeline = SequentialAgent(
+    name='full_pipeline',
+    description='Runs the planning loop then formats the final output.',
+    before_agent_callback=set_family_context,
+    sub_agents=[planning_pipeline, formatter_agent],
+)
+
 # --- Root orchestrator ---
 
 root_agent = Agent(
@@ -220,12 +284,11 @@ root_agent = Agent(
 You help plan activities, outings, and day trips for a family with young children.
 
 When the user asks for activity suggestions, weekend plans, or "what should we do":
-- Transfer to planning_pipeline to generate well-researched, weather-aware recommendations.
-- Once it returns, present the results in a warm, conversational tone.
-- Include key details: what, when, where, and why each activity is a good fit.
+- Transfer to full_pipeline to generate well-researched, weather-aware recommendations.
+- The pipeline will return a formatted plan ready to share.
 
 You can also answer follow-up questions, adjust recommendations, or chat casually.
 
 Keep your tone friendly and enthusiastic — you're helping a family have a great time together!""",
-    sub_agents=[planning_pipeline],
+    sub_agents=[full_pipeline],
 )
